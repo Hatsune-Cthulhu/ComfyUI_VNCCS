@@ -2097,7 +2097,7 @@ app.registerExtension({
                                 }
                                 beginClothesWizardRequest();
                                 let deletion;
-                                const controls = [charSel, costSel, btnNewCostume, btnDelCostume, els.btnGen, els.wizardBtn,
+                                const controls = [charSel, costSel, btnNewCostume, btnDelCostume, btnDupCostume, els.btnGen, els.wizardBtn,
                                     ...["top", "bottom", "head", "face", "shoes"].map(key => els[key])].filter(Boolean);
                                 const disabled = controls.map(control => control.disabled);
                                 controls.forEach(control => { control.disabled = true; });
@@ -2137,6 +2137,61 @@ app.registerExtension({
                 };
                 actionRow.appendChild(btnDelCostume);
                 els.btnDel = btnDelCostume;
+
+                const btnDupCostume = document.createElement("button");
+                btnDupCostume.className = "vnccs-clothes-btn";
+                btnDupCostume.innerText = "COPY";
+                btnDupCostume.style.fontSize = "10px";
+                btnDupCostume.title = "Duplicate this costume: settings, sprites and preview";
+                btnDupCostume.onclick = () => {
+                    if (node._vnccsStateRestoreError) return;
+                    if (!state.character || !hasSelectedEditableCostume()) {
+                        showInfo("Warning", "Select an editable costume to copy.");
+                        return;
+                    }
+                    if (els.btnGen?.disabled) {
+                        showInfo("Warning", "Wait for generation to finish before copying a costume.");
+                        return;
+                    }
+                    const character = state.character;
+                    const costume = state.costume;
+                    const currentRequest = beginClothesUploadRequest();
+                    showModal("Duplicate Costume", () => {
+                        const inp = document.createElement("input");
+                        inp.className = "vnccs-clothes-input";
+                        inp.value = `${costume} copy`;
+                        return inp;
+                    }, [{ text: "Cancel" }, {
+                        text: "COPY", class: "vnccs-clothes-btn-primary", action: async (ol) => {
+                            if (node._vnccsStateRestoreError) return true;
+                            const isCurrent = () => currentRequest() && ol.isConnected
+                                && !node._vnccsStateRestoreError
+                                && state.character === character && state.costume === costume;
+                            if (!isCurrent()) return false;
+                            const name = ol.querySelector("input").value.trim();
+                            if (!name) return true;
+                            try {
+                                await checkedJSON("/vnccs/duplicate_costume", {
+                                    method: "POST",
+                                    body: JSON.stringify({ character, costume, name })
+                                });
+                                if (!isCurrent() || !await loadCostumes() || !isCurrent()) return false;
+                                state.costume = name;
+                                costSel.value = name;
+                                if (!await loadCostumeInfo() || !isCurrent()) return false;
+                                syncCostumeEditControls();
+                                updatePreviewImage();
+                                saveState();
+                                return false;
+                            } catch (error) {
+                                if (!isCurrent()) return false;
+                                throw error;
+                            }
+                        }
+                    }]);
+                };
+                actionRow.appendChild(btnDupCostume);
+                els.btnDup = btnDupCostume;
                 colLeft.appendChild(actionRow);
 
                 // Generate Button

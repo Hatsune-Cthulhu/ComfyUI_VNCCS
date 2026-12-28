@@ -4,6 +4,7 @@ if __package__:
 else:
     from operation_logger import log_event
 
+import copy
 import os
 import ntpath
 import json
@@ -1023,6 +1024,92 @@ def delete_costume(character_name: str, costume_name: str) -> Optional[str]:
             log_event("warning", component="Storage", level="warning", message=f'{warning}')
             return warning
         return None
+
+
+def duplicate_costume(character_name: str, source_costume: str, new_name: str) -> Dict[str, Any]:
+    """Copy a costume - settings, generated images and preview - under a new name.
+
+    The settings come for free: a costume is one dict in config["costumes"], so a
+    deepcopy carries its prompts, seed and generation settings. The three sprite
+    groups and the cached preview are copied rather than moved, so a failure
+    part-way leaves the source intact and only the partial copy is removed.
+
+    A duplicate gets a fresh costume id: the id identifies this costume's generated
+    output, and sharing it with the source would let one invalidate the other.
+    """
+    character_name = ensure_safe_name(character_name, "character")
+    source_costume = ensure_safe_name(source_costume, "costume")
+    new_name = ensure_safe_name(new_name, "costume")
+    if new_name.casefold() in {"naked", "original"}:
+        raise ValueError("That name is reserved for a base sprite set.")
+    if new_name.casefold() == source_costume.casefold():
+        raise ValueError("The copy needs a different name.")
+
+    root = character_dir(character_name)
+    if not os.path.isdir(root):
+        raise FileNotFoundError("The selected character no longer exists. Reload the character list.")
+
+    with character_storage_lock(root):
+        config = load_config(character_name, strict=True) or {}
+        costumes = config.get("costumes", {}) or {}
+        taken = {name.casefold() for name in costumes}
+        taken |= {name.casefold() for name in list_costumes(character_name)}
+        if new_name.casefold() in taken:
+            raise ValueError(f"A costume named '{new_name}' already exists.")
+
+        source_dirs = [safe_join_under(root, group, source_costume) for group in MAIN_DIRS]
+        if source_costume not in costumes and not any(os.path.isdir(path) for path in source_dirs):
+            raise FileNotFoundError(f"Costume '{source_costume}' was not found.")
+        if any(os.path.islink(path) for path in source_dirs):
+            raise ValueError("Cannot duplicate a costume through symbolic links.")
+
+        created: List[str] = []
+        try:
+            for group, source in zip(MAIN_DIRS, source_dirs):
+                if os.path.isdir(source):
+                    destination = safe_join_under(root, group, new_name)
+                    shutil.copytree(source, destination)
+                    created.append(destination)
+
+            # Preview cache, so the copy has a thumbnail before it is regenerated.
+            # The reader resolves it through ClothesDesigner.get_cache_paths(), which
+            # sanitises the name the same way and then applies costume_cache_name() -
+            # so the copy must be written under THAT name, not the legacy underscore one.
+            def cache_base(value):
+                cleaned = "".join(c for c in value if c.isalnum() or c in " _-").strip()
+                return costume_cache_name(cleaned)
+
+            target_cache = cache_base(new_name)
+            for source_cache in dict.fromkeys([source_costume.replace(" ", "_"),
+                                               cache_base(source_costume)]):
+                for suffix in (".png", ".json"):
+                    source_file = safe_join_under(root, "cache", f"preview_{source_cache}{suffix}")
+                    if not os.path.isfile(source_file):
+                        continue
+                    os.makedirs(os.path.join(root, "cache"), exist_ok=True)
+                    destination = safe_join_under(root, "cache", f"preview_{target_cache}{suffix}")
+                    if os.path.abspath(source_file) == os.path.abspath(destination):
+                        continue
+                    shutil.copy2(source_file, destination)
+                    created.append(destination)
+
+            costume_id = uuid.uuid4().hex
+            config.setdefault("costumes", {})
+            config.setdefault("costume_ids", {})
+            config["costumes"][new_name] = (copy.deepcopy(costumes[source_costume])
+                                            if source_costume in costumes else {})
+            config["costume_ids"][new_name] = costume_id
+            if not save_config(character_name, config):
+                raise OSError(f"Could not save configuration after duplicating '{source_costume}'.")
+        except BaseException:
+            for path in reversed(created):
+                try:
+                    shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+                except OSError:
+                    pass
+            raise
+
+        return {"costume": new_name, "source": source_costume, "costume_id": costume_id}
 
 
 def list_costumes(character_name: str) -> List[str]:

@@ -17,7 +17,7 @@ import re
 
 from .runtime_cleanup import NodeUnavailable
 from ..utils import (
-    character_dir, save_costume_entry, delete_costume,
+    character_dir, save_costume_entry, delete_costume, duplicate_costume,
     list_pose_preview_files as list_preview_sprite_files, indexed_pose_paths,
     load_character_info, load_costume_info, list_costumes,
     sheets_dir,
@@ -883,6 +883,33 @@ async def vnccs_save_costume(request):
         return web.json_response({"error": str(e)}, status=400)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500)
+
+
+@server.PromptServer.instance.routes.post("/vnccs/duplicate_costume")
+@privileged_route
+async def vnccs_duplicate_costume(request):
+    """Copy a costume - settings, sprites and preview - under a new name."""
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("Costume request must be an object")
+        for field in ("character", "costume", "name"):
+            if not isinstance(data.get(field), str) or not data[field].strip():
+                raise ValueError(f"'{field}' must be a name.")
+
+        def copy_costume():
+            result = duplicate_costume(data["character"], data["costume"], data["name"])
+            forget_character_contexts(character_dir(data["character"]))
+            return result
+
+        result = await run_preview_job(copy_costume)
+        return web.json_response({"status": "ok", **result})
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400)
+    except FileNotFoundError as error:
+        return web.json_response({"error": str(error)}, status=404)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, status=500)
 
 
 @server.PromptServer.instance.routes.post("/vnccs/delete_costume")

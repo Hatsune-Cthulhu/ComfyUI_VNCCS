@@ -424,3 +424,6 @@ FodyWeavers.xsd
 *.msp
 *.DS_Store
 node.zip
+
+# JetBrains project files
+.idea/
