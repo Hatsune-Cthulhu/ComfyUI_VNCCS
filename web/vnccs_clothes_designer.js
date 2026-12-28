@@ -2176,12 +2176,30 @@ app.registerExtension({
                                     body: JSON.stringify({ character, costume, name })
                                 });
                                 if (!isCurrent() || !await loadCostumes() || !isCurrent()) return false;
+                                // Same refresh the costume dropdown performs: the sprite
+                                // strip caches its listing per costume, so without
+                                // invalidate() the copy shows no sprites at all even though
+                                // they are on disk.
+                                els.cancelPreviewGeneration?.(true);
+                                beginClothesWizardRequest();
+                                const currentSelection = beginSelectionRequest();
+                                const currentPreview = beginPreviewRequest();
+                                spritePreviewNavigator?.invalidate?.();
+                                node._vnccsClothesSelectionPending = true;
                                 state.costume = name;
                                 costSel.value = name;
-                                if (!await loadCostumeInfo() || !isCurrent()) return false;
                                 syncCostumeEditControls();
-                                updatePreviewImage();
-                                saveState();
+                                try {
+                                    if (!await loadCostumeInfo(false, name) || !currentSelection()) return false;
+                                    if (currentPreview()) updatePreviewImage();
+                                    saveState();
+                                } finally {
+                                    if (currentSelection()) {
+                                        node._vnccsClothesSelectionPending = false;
+                                        costSel.value = state.costume;
+                                        syncCostumeEditControls();
+                                    }
+                                }
                                 return false;
                             } catch (error) {
                                 if (!isCurrent()) return false;
