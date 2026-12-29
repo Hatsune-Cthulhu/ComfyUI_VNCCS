@@ -857,13 +857,40 @@ def dedupe_tokens(line: str) -> str:
     return ','.join(parts)
 
 
+def _resolve_costume_definition(info: Dict[str, Any]) -> Dict[str, Any]:
+    """Substitute the shared library definition when a costume references one.
+
+    A library costume is read-only for the character: its own copied fields are
+    ignored, so a design has exactly one source and "which prompt produced this
+    sprite" stays answerable. If the entry is unavailable - a pod that has not pulled
+    the library yet - the local fields are used instead of returning nothing, so the
+    character still opens and generates.
+    """
+    if not isinstance(info, dict):
+        return {}
+    library_id = info.get("library_id")
+    if not isinstance(library_id, str) or not library_id:
+        return info
+    try:
+        from .nodes.costume_library import resolve as resolve_library_costume
+    except ImportError:
+        try:
+            from nodes.costume_library import resolve as resolve_library_costume
+        except ImportError:
+            return info
+    definition = resolve_library_costume(library_id)
+    if not definition:
+        return info
+    return {**definition, "library_id": library_id}
+
+
 def load_costume_info(character_name: str, costume_name: str) -> Dict[str, Any]:
-    """Load character costume info."""
+    """Load character costume info, with any linked library definition applied."""
     config = load_config(character_name, strict=True)
     if not config:
         return {}
     costumes = config.get("costumes", {})
-    return validate_costume_info(costumes.get(costume_name, {}))
+    return _resolve_costume_definition(validate_costume_info(costumes.get(costume_name, {})))
 
 
 def require_existing_costume(character_name: str, costume_name: str) -> None:
@@ -891,7 +918,8 @@ costume_revision = json_revision
 def load_costume_snapshot(character_name, costume_name):
     with character_storage_lock(character_dir(character_name)):
         config = load_config(character_name, strict=True) or {}
-        info = validate_costume_info(config.get("costumes", {}).get(costume_name, {}))
+        info = _resolve_costume_definition(
+            validate_costume_info(config.get("costumes", {}).get(costume_name, {})))
         return info, json_revision(info, config.get("costume_ids", {}).get(costume_name, ""))
 
 
@@ -1082,12 +1110,17 @@ def duplicate_costume(character_name: str, source_costume: str, new_name: str) -
             target_cache = cache_base(new_name)
             for source_cache in dict.fromkeys([source_costume.replace(" ", "_"),
                                                cache_base(source_costume)]):
-                for suffix in (".png", ".json"):
-                    source_file = safe_join_under(root, "cache", f"preview_{source_cache}{suffix}")
+                # Two files with different prefixes: the image and its info sidecar.
+                # They are not "preview_<name>.<ext>" and "preview_<name>.json".
+                for source_name, target_name in (
+                        (f"preview_{source_cache}.png", f"preview_{target_cache}.png"),
+                        (f"preview_info_{source_cache}.json",
+                         f"preview_info_{target_cache}.json")):
+                    source_file = safe_join_under(root, "cache", source_name)
                     if not os.path.isfile(source_file):
                         continue
                     os.makedirs(os.path.join(root, "cache"), exist_ok=True)
-                    destination = safe_join_under(root, "cache", f"preview_{target_cache}{suffix}")
+                    destination = safe_join_under(root, "cache", target_name)
                     if os.path.abspath(source_file) == os.path.abspath(destination):
                         continue
                     shutil.copy2(source_file, destination)
