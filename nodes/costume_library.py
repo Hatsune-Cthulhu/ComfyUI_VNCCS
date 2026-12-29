@@ -11,9 +11,12 @@ CostumeLibrary/local/<id>.json, named by its id exactly as PoseSetLibrary does, 
 the preview embedded as base64 WebP so publishing, editing and deleting cannot leave
 a thumbnail behind.
 
-A character opts in by putting {"library_id": <id>} in its costume dict. The library
-definition is then read-only for that character - fork it to a local copy to change
-it - which keeps "which prompt produced this sprite" unambiguous.
+A character opts in by putting {"library_id": <id>} in its costume dict. Edits to a
+linked costume write through to the entry, so changing the prompt or seed on one
+character changes it for every character using that entry - one design, one source.
+Detaching forks the definition back into the character, after which it is independent;
+that is also the only way to delete a linked costume, so a shared design cannot be
+removed from underneath the characters using it.
 
 The sprites stay per character. That is the point: one design, rendered on as many
 bodies as you have characters.
@@ -24,6 +27,8 @@ import json
 import re
 import uuid
 from pathlib import Path
+
+from PIL import Image
 
 from ..utils import (
     atomic_output_path, character_dir, character_storage_lock, log_event,
@@ -129,6 +134,13 @@ def save_entry(data):
 
 
 def delete_entry(library_id):
+    """Refuse while linked: characters would silently lose their definition."""
+    links = linked_characters(library_id)
+    if links:
+        shown = ", ".join(f"{link['character']} / {link['costume']}" for link in links[:4])
+        more = "" if len(links) <= 4 else f" and {len(links) - 4} more"
+        raise ValueError(f"Still linked to {len(links)} costume(s): {shown}{more}. "
+                         "Detach them first.")
     path = library_path(library_id)
     if not path.is_file():
         raise FileNotFoundError("Costume library entry no longer exists")
@@ -150,3 +162,84 @@ def resolve(library_id):
         log_event("warning", component="Storage", level="warning",
                   message=f"costume library entry {library_id} unavailable: {error}")
         return {}
+
+
+def _cache_preview_b64(character, costume):
+    """Thumbnail the character's existing costume preview, if it has one.
+
+    Publishing must not need a GPU run: the clothes designer has already written
+    cache/preview_<costume>.png for any costume that has been previewed.
+    """
+    from ..utils import costume_cache_name
+    cleaned = "".join(c for c in costume if c.isalnum() or c in " _-").strip()
+    cache_dir = Path(character_dir(character)) / "cache"
+    for base in dict.fromkeys([costume.replace(" ", "_"), costume_cache_name(cleaned)]):
+        path = cache_dir / f"preview_{base}.png"
+        if path.is_file():
+            with Image.open(path) as image:
+                return thumbnail(image)
+    return None
+
+
+def publish_from_character(character, costume, name=None, description=""):
+    """Publish a costume's definition, then link that character to it."""
+    from ..utils import link_costume, load_costume_info
+    info = load_costume_info(character, costume)
+    definition = {key: value for key, value in info.items()
+                  if key not in ("library_id", "generated_revision")}
+    if not definition:
+        raise ValueError("This costume has no settings to publish yet.")
+    record = save_entry({
+        "name": name or costume,
+        "description": description,
+        "costume": definition,
+        "preview": _cache_preview_b64(character, costume),
+    })
+    link_costume(character, costume, record["id"])
+    return record
+
+
+def update_definition(library_id, info):
+    """Merge edited costume fields into an entry (write-through from a character)."""
+    definition = validate_costume_info(info)
+    definition.pop("library_id", None)
+    definition.pop("generated_revision", None)
+    if not definition:
+        return {}
+    with character_storage_lock(str(ROOT)):
+        record = load_entry(library_id)
+        record["costume"] = {**record["costume"], **definition}
+        write_json(library_path(record["id"]), record)
+        return record["costume"]
+
+
+def linked_characters(library_id):
+    """Every character/costume pair pointing at this entry.
+
+    Runs without the library lock, so it cannot deadlock against the link path, which
+    takes a character lock and then reads the library.
+    """
+    from ..utils import list_characters, load_config
+    links = []
+    for name in list_characters():
+        try:
+            config = load_config(name) or {}
+        except (OSError, ValueError):
+            continue
+        for costume, entry in (config.get("costumes") or {}).items():
+            if isinstance(entry, dict) and entry.get("library_id") == library_id:
+                links.append({"character": name, "costume": costume})
+    return links
+
+
+def apply_to_characters(library_id, mappings):
+    """Link one entry onto several characters, one costume each.
+
+    mappings: [{"character": ..., "costume": ...}]. The link path takes a character
+    lock and then reads the library, so this loops without holding the library lock.
+    """
+    from ..utils import link_costume
+    load_entry(library_id)                      # fail before touching any character
+    return {"id": library_id,
+            "linked": [link_costume(item["character"], item["costume"], library_id)
+                       for item in mappings]}

@@ -979,10 +979,89 @@ def save_costume_entry(character, costume, info, *, create):
                 raise FileExistsError(f"Costume '{costume}' already exists. Choose a new name or edit the existing costume.")
         elif costume not in saved and not os.path.isdir(safe_join_under(root, "Sprites", costume)):
             raise FileNotFoundError("This costume no longer exists. Select or create a costume before saving. Your local draft is retained.")
+        entry = saved.get(costume) if isinstance(saved, dict) else None
+        library_id = entry.get("library_id") if isinstance(entry, dict) else None
         with pending_costume_folders(character, costume):
-            if not save_costume_info(character, costume, info):
+            if library_id:
+                # Write through: a linked costume's fields belong to the library entry,
+                # so editing it here changes it for every character using that entry.
+                # Nothing is copied into the character config, which keeps one source.
+                from .nodes.costume_library import update_definition
+                update_definition(library_id, info)
+                link = {"library_id": library_id}
+                if isinstance(entry, dict) and entry.get("generated_revision"):
+                    link["generated_revision"] = entry["generated_revision"]
+                if not save_costume_info(character, costume, link):
+                    raise OSError(f"Could not save costume '{costume}'. Check storage permissions and free space.")
+            elif not save_costume_info(character, costume, info):
                 raise OSError(f"Could not save costume '{costume}'. Check storage permissions and free space.")
         return load_costume_snapshot(character, costume)[1]
+
+
+def link_costume(character: str, costume: str, library_id: str) -> Dict[str, Any]:
+    """Point a character's costume at a library entry, creating the costume if needed.
+
+    Only the link is stored - the definition is read from the library - so an edit on
+    any linked character is an edit on all of them.
+    """
+    character = ensure_safe_name(character, "character")
+    costume = ensure_safe_name(costume, "costume")
+    if not isinstance(library_id, str) or not library_id:
+        raise ValueError("A library id is required")
+    from .nodes.costume_library import load_entry
+    load_entry(library_id)              # fail early when the entry is not available
+    root = character_dir(character)
+    if not os.path.isdir(root):
+        raise FileNotFoundError("The selected character no longer exists. Reload the character list.")
+    with character_storage_lock(root):
+        with pending_costume_folders(character, costume):
+            if not save_costume_info(character, costume, {"library_id": library_id}):
+                raise OSError(f"Could not link costume '{costume}'. Check storage permissions and free space.")
+            # Strip any definition fields the costume carried as a local one, so the
+            # entry is the only source. A stale copy here would be invisible while the
+            # entry resolves, and misleading the moment it does not.
+            config = load_config(character, strict=True) or {}
+            saved = (config.get("costumes") or {}).get(costume)
+            if isinstance(saved, dict):
+                link = {"library_id": library_id}
+                if saved.get("generated_revision"):
+                    link["generated_revision"] = saved["generated_revision"]
+                config["costumes"][costume] = link
+                if not save_config(character, config):
+                    raise OSError(f"Could not link costume '{costume}'. Check storage permissions and free space.")
+    return load_costume_snapshot(character, costume)[0]
+
+
+def detach_costume(character: str, costume: str) -> Dict[str, Any]:
+    """Fork a linked costume's definition into the character and drop the link.
+
+    Sprites and previews are untouched, so the costume renders exactly as before; it
+    simply stops tracking the library entry. The definition that is copied in is the
+    entry's current one - the same thing the reader was already using.
+    """
+    character = ensure_safe_name(character, "character")
+    costume = ensure_safe_name(costume, "costume")
+    root = character_dir(character)
+    with character_storage_lock(root):
+        config = load_config(character, strict=True) or {}
+        entry = (config.get("costumes") or {}).get(costume)
+        if not isinstance(entry, dict) or not entry.get("library_id"):
+            raise ValueError("This costume is not linked to the costume library.")
+        definition = _resolve_costume_definition(entry)
+        forked = {key: value for key, value in definition.items() if key != "library_id"}
+        forked = validate_costume_info(forked)
+        if entry.get("generated_revision"):
+            forked["generated_revision"] = entry["generated_revision"]
+        if not save_costume_info(character, costume, forked):
+            raise OSError(f"Could not save costume '{costume}'. Check storage permissions and free space.")
+        config = load_config(character, strict=True) or {}
+        saved = (config.get("costumes") or {}).get(costume)
+        if isinstance(saved, dict):
+            saved.pop("library_id", None)
+            config["costumes"][costume] = saved
+            if not save_config(character, config):
+                raise OSError(f"Could not save costume '{costume}'. Check storage permissions and free space.")
+    return load_costume_snapshot(character, costume)[0]
 
 
 def costume_cache_name(name):
@@ -1000,6 +1079,11 @@ def delete_costume(character_name: str, costume_name: str) -> Optional[str]:
     with character_storage_lock(root):
         config = load_config(character_name, strict=True)
         costumes = config.get("costumes", {}) if config is not None else {}
+        entry = costumes.get(costume_name)
+        if isinstance(entry, dict) and entry.get("library_id"):
+            # Deleting would silently unlink a character from a design other characters
+            # share. Detaching first keeps the decision explicit and reversible.
+            raise ValueError("This costume is linked to the costume library. Detach it before deleting.")
         cache_name = costume_name.replace(" ", "_")
         # Legacy preview names can be shared by costumes such as "Red Dress"
         # and "Red_Dress". Keep that cache while another costume uses it.

@@ -112,3 +112,75 @@ def test_character_falls_back_to_local_fields_without_the_entry(library, charact
 def test_local_costume_is_untouched(library, character):
     write_costume(character, "Plain", {"prompt": "no library"})
     assert utils.load_costume_info("Alice", "Plain")["prompt"] == "no library"
+
+
+# --- linking, write-through, detach and deletion -----------------------------
+
+
+def make_character(parent, name="Bob"):
+    root = parent / name
+    root.mkdir()
+    (root / f"{name}_config.json").write_text(json.dumps(
+        {"character_info": {"name": name}, "costumes": {}, "costume_ids": {}}))
+    return root
+
+
+def test_publish_links_the_source_character_and_stores_a_preview(library, character):
+    utils.save_costume_info("Alice", "Skirt", {"prompt": "purple skirt", "seed": 7})
+    cache = character / "cache"
+    cache.mkdir(exist_ok=True)
+    (cache / "preview_Skirt.png").write_bytes(base64.b64decode(image_b64()))
+
+    record = costume_library.publish_from_character("Alice", "Skirt")
+
+    assert record["preview"], "preview taken from the cached costume preview"
+    assert costume_library.load_entry(record["id"])["costume"]["prompt"] == "purple skirt"
+    saved = json.loads((character / "Alice_config.json").read_text())["costumes"]["Skirt"]
+    assert saved == {"library_id": record["id"]}, "the character keeps only the link"
+
+
+def test_edit_on_one_linked_character_reaches_the_other(library, character):
+    utils.save_costume_info("Alice", "Skirt", {"prompt": "first", "seed": 1})
+    record = costume_library.publish_from_character("Alice", "Skirt")
+    make_character(character.parent, "Bob")
+    utils.link_costume("Bob", "Skirt", record["id"])
+
+    utils.save_costume_entry("Alice", "Skirt", {"prompt": "edited on Alice", "seed": 2}, create=False)
+
+    assert utils.load_costume_info("Bob", "Skirt")["prompt"] == "edited on Alice"
+    assert utils.load_costume_info("Bob", "Skirt")["seed"] == 2
+    assert costume_library.load_entry(record["id"])["costume"]["prompt"] == "edited on Alice"
+
+
+def test_linked_costume_cannot_be_deleted(library, character):
+    utils.save_costume_info("Alice", "Skirt", {"prompt": "x"})
+    costume_library.publish_from_character("Alice", "Skirt")
+    with pytest.raises(ValueError):
+        utils.delete_costume("Alice", "Skirt")
+
+
+def test_detach_forks_the_definition_and_allows_deletion(library, character):
+    utils.save_costume_info("Alice", "Skirt", {"prompt": "purple", "seed": 7})
+    record = costume_library.publish_from_character("Alice", "Skirt")
+    costume_library.update_definition(record["id"], {"prompt": "purple edited"})
+
+    info = utils.detach_costume("Alice", "Skirt")
+
+    assert info["prompt"] == "purple edited", "detach takes the current definition"
+    assert "library_id" not in info
+    assert costume_library.load_entry(record["id"])["costume"]["prompt"] == "purple edited"
+    utils.delete_costume("Alice", "Skirt")           # now allowed
+    assert costume_library.list_entries(), "the entry itself survives"
+
+
+def test_apply_to_characters_and_delete_refusal(library, character):
+    utils.save_costume_info("Alice", "Skirt", {"prompt": "shared"})
+    record = costume_library.publish_from_character("Alice", "Skirt")
+    make_character(character.parent, "Bob")
+
+    costume_library.apply_to_characters(record["id"], [{"character": "Bob", "costume": "Skirt"}])
+
+    assert utils.load_costume_info("Bob", "Skirt")["prompt"] == "shared"
+    assert {link["character"] for link in costume_library.linked_characters(record["id"])} == {"Alice", "Bob"}
+    with pytest.raises(ValueError, match="Detach"):
+        costume_library.delete_entry(record["id"])

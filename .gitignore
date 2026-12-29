@@ -427,3 +427,6 @@ node.zip
 
 # JetBrains project files
 .idea/
+
+# Shared costume definitions (user data, like /PoseSetLibrary/)
+CostumeLibrary/
