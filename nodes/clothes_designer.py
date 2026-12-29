@@ -15,9 +15,10 @@ from PIL import Image, ImageOps
 import numpy as np
 import re
 
+from . import costume_library
 from .runtime_cleanup import NodeUnavailable
 from ..utils import (
-    character_dir, save_costume_entry, delete_costume, duplicate_costume,
+    character_dir, save_costume_entry, delete_costume, detach_costume, duplicate_costume,
     list_pose_preview_files as list_preview_sprite_files, indexed_pose_paths,
     load_character_info, load_costume_info, list_costumes,
     sheets_dir,
@@ -883,6 +884,134 @@ async def vnccs_save_costume(request):
         return web.json_response({"error": str(e)}, status=400)
     except Exception as e:
         return web.json_response({"error": str(e)}, status=500)
+
+
+@server.PromptServer.instance.routes.post("/vnccs/costume_library/publish")
+@privileged_route
+async def vnccs_costume_library_publish(request):
+    """Publish a costume's definition to the shared library, then link it."""
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("Request must be an object")
+        character = ensure_safe_name(data.get("character"), "character")
+        costume = ensure_safe_name(data.get("costume"), "costume")
+        name = data.get("name") or costume
+        description = data.get("description") or ""
+        record = await run_preview_job(
+            lambda: costume_library.publish_from_character(character, costume, name, description))
+        forget_character_contexts(character_dir(character))
+        return web.json_response({"status": "ok", "id": record["id"], "name": record["name"],
+                                  "has_preview": record["preview"] is not None})
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400)
+    except FileNotFoundError as error:
+        return web.json_response({"error": str(error)}, status=404)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, status=500)
+
+
+@server.PromptServer.instance.routes.get("/vnccs/costume_library/entries")
+async def vnccs_costume_library_entries(request):
+    try:
+        return web.json_response({"entries": costume_library.list_entries()})
+    except Exception as error:
+        return web.json_response({"error": str(error)}, status=500)
+
+
+@server.PromptServer.instance.routes.get("/vnccs/costume_library/preview")
+async def vnccs_costume_library_preview(request):
+    try:
+        library_id = costume_library.identifier(request.rel_url.query.get("id", ""))
+        return web.Response(body=costume_library.preview_bytes_for(library_id),
+                            content_type="image/webp")
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400)
+    except FileNotFoundError as error:
+        return web.json_response({"error": str(error)}, status=404)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, status=500)
+
+
+@server.PromptServer.instance.routes.get("/vnccs/costume_library/links")
+async def vnccs_costume_library_links(request):
+    try:
+        library_id = costume_library.identifier(request.rel_url.query.get("id", ""))
+        return web.json_response({"links": costume_library.linked_characters(library_id)})
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, status=500)
+
+
+@server.PromptServer.instance.routes.post("/vnccs/costume_library/apply")
+@privileged_route
+async def vnccs_costume_library_apply(request):
+    """Link one entry onto several characters - the multi-select in the library."""
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("Request must be an object")
+        library_id = costume_library.identifier(data.get("id"))
+        mappings = data.get("characters")
+        if not isinstance(mappings, list) or not mappings:
+            raise ValueError("Select at least one character")
+        cleaned = [{"character": ensure_safe_name(item.get("character"), "character"),
+                    "costume": ensure_safe_name(item.get("costume") or data.get("name") or "Costume", "costume")}
+                   for item in mappings if isinstance(item, dict)]
+        if not cleaned:
+            raise ValueError("Select at least one character")
+        result = await run_preview_job(
+            lambda: costume_library.apply_to_characters(library_id, cleaned))
+        for item in cleaned:
+            forget_character_contexts(character_dir(item["character"]))
+        return web.json_response({"status": "ok", **result})
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400)
+    except FileNotFoundError as error:
+        return web.json_response({"error": str(error)}, status=404)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, status=500)
+
+
+@server.PromptServer.instance.routes.post("/vnccs/costume_library/detach")
+@privileged_route
+async def vnccs_costume_library_detach(request):
+    """Fork the entry's definition into the character and drop the link."""
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("Request must be an object")
+        character = ensure_safe_name(data.get("character"), "character")
+        costume = ensure_safe_name(data.get("costume"), "costume")
+        info = await run_preview_job(lambda: detach_costume(character, costume))
+        forget_character_contexts(character_dir(character))
+        return web.json_response({"status": "ok", "costume": costume,
+                                  "library_id": info.get("library_id")})
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400)
+    except FileNotFoundError as error:
+        return web.json_response({"error": str(error)}, status=404)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, status=500)
+
+
+@server.PromptServer.instance.routes.post("/vnccs/costume_library/delete")
+@privileged_route
+async def vnccs_costume_library_delete(request):
+    try:
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError("Request must be an object")
+        library_id = costume_library.identifier(data.get("id"))
+        result = await run_preview_job(lambda: costume_library.delete_entry(library_id))
+        return web.json_response({"status": "ok", **result})
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400)
+    except FileNotFoundError as error:
+        return web.json_response({"error": str(error)}, status=404)
+    except Exception as error:
+        return web.json_response({"error": str(error)}, status=500)
 
 
 @server.PromptServer.instance.routes.post("/vnccs/duplicate_costume")
