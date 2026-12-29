@@ -1028,7 +1028,20 @@ app.registerExtension({
                         els.btnGen.title = node._vnccsClothesWorkflowBusy
                             ? "Preview is unavailable while a workflow is queued or running." : "";
                     }
-                    if (els.btnDel) els.btnDel.disabled = !canEdit;
+                    const linked = !!(state.costume_info && state.costume_info.library_id);
+                    if (els.btnDel) {
+                        els.btnDel.disabled = !canEdit || linked;
+                        els.btnDel.title = linked
+                            ? "Linked to the costume library - detach before deleting" : "";
+                    }
+                    if (els.btnShare) {
+                        els.btnShare.disabled = !canEdit;
+                        els.btnShare.innerText = linked ? "DETACH" : "SHARE";
+                        els.btnShare.title = linked
+                            ? "Keep a private copy and stop tracking the shared design"
+                            : "Add this costume to the shared library";
+                    }
+                    if (els.libraryNotice) els.libraryNotice.style.display = linked ? "block" : "none";
                     if (els.costSel) els.costSel.disabled = busy || !els.costSel.options.length;
                     for (const tab of els.tabBar?.children || []) tab.disabled = busy;
                     if (els.wizardBtn) els.wizardBtn.disabled = !canEdit;
@@ -2210,7 +2223,216 @@ app.registerExtension({
                 };
                 actionRow.appendChild(btnDupCostume);
                 els.btnDup = btnDupCostume;
+
+                // --- shared costume library ---------------------------------------
+                const isLinkedCostume = () => !!(state.costume_info && state.costume_info.library_id);
+
+                const shareCostume = () => {
+                    const character = state.character;
+                    const costume = state.costume;
+                    showModal("Share Costume", () => {
+                        const wrap = document.createElement("div");
+                        const nameLabel = document.createElement("div");
+                        nameLabel.className = "vnccs-clothes-label";
+                        nameLabel.innerText = "LIBRARY NAME";
+                        const nameInput = document.createElement("input");
+                        nameInput.className = "vnccs-clothes-input";
+                        nameInput.value = costume;
+                        const descLabel = document.createElement("div");
+                        descLabel.className = "vnccs-clothes-label";
+                        descLabel.style.marginTop = "8px";
+                        descLabel.innerText = "DESCRIPTION (OPTIONAL)";
+                        const descInput = document.createElement("input");
+                        descInput.className = "vnccs-clothes-input";
+                        const note = document.createElement("div");
+                        note.className = "vnccs-clothes-help";
+                        note.style.marginTop = "8px";
+                        note.innerText = "This character stays linked: editing the costume here edits the "
+                            + "shared design for every character using it. Use DETACH to keep a private copy.";
+                        wrap.append(nameLabel, nameInput, descLabel, descInput, note);
+                        return wrap;
+                    }, [{ text: "Cancel" }, {
+                        text: "SHARE", class: "vnccs-clothes-btn-primary", action: async (ol) => {
+                            if (node._vnccsStateRestoreError) return true;
+                            const inputs = ol.querySelectorAll("input");
+                            const isCurrent = () => state.character === character && state.costume === costume
+                                && !node._vnccsStateRestoreError;
+                            if (!isCurrent()) return false;
+                            await checkedJSON("/vnccs/costume_library/publish", {
+                                method: "POST",
+                                body: JSON.stringify({
+                                    character, costume,
+                                    name: inputs[0].value.trim() || costume,
+                                    description: inputs[1].value.trim()
+                                })
+                            });
+                            if (isCurrent()) {
+                                await loadCostumeInfo(false, costume);
+                                syncCostumeEditControls();
+                            }
+                            return false;
+                        }
+                    }]);
+                };
+
+                const detachCostume = () => {
+                    const character = state.character;
+                    const costume = state.costume;
+                    showModal("Detach Costume", () => {
+                        const d = document.createElement("div");
+                        d.innerText = `Detach "${costume}" from the library? This keeps a private copy of the `
+                            + "current settings; the shared design and every other character using it are unchanged.";
+                        return d;
+                    }, [{ text: "Cancel" }, {
+                        text: "DETACH", class: "vnccs-clothes-btn-primary", action: async () => {
+                            if (node._vnccsStateRestoreError) return true;
+                            const isCurrent = () => state.character === character && state.costume === costume
+                                && !node._vnccsStateRestoreError;
+                            if (!isCurrent()) return false;
+                            await checkedJSON("/vnccs/costume_library/detach", {
+                                method: "POST", body: JSON.stringify({ character, costume })
+                            });
+                            if (isCurrent()) {
+                                await loadCostumeInfo(false, costume);
+                                syncCostumeEditControls();
+                            }
+                            return false;
+                        }
+                    }]);
+                };
+
+                const openCostumeLibrary = async () => {
+                    let entries = [];
+                    let characters = [];
+                    try {
+                        const listed = await checkedJSON("/vnccs/costume_library/entries");
+                        entries = Array.isArray(listed.entries) ? listed.entries : [];
+                        const lists = await checkedJSON("/vnccs/context_lists");
+                        characters = Array.isArray(lists.characters) ? lists.characters : [];
+                    } catch (error) {
+                        showInfo("Costume Library", String(error && error.message ? error.message : error));
+                        return;
+                    }
+                    if (!entries.length) {
+                        showInfo("Costume Library", "No shared costumes yet. Use SHARE on a costume to add one.");
+                        return;
+                    }
+                    showModal("Costume Library", () => {
+                        const wrap = document.createElement("div");
+                        wrap.style.maxHeight = "420px";
+                        wrap.style.overflowY = "auto";
+                        const entryTitle = document.createElement("div");
+                        entryTitle.className = "vnccs-clothes-label";
+                        entryTitle.innerText = "SHARED COSTUME";
+                        wrap.appendChild(entryTitle);
+                        entries.forEach((entry, index) => {
+                            const row = document.createElement("label");
+                            row.style.cssText = "display:flex;align-items:center;gap:8px;margin:4px 0";
+                            const radio = document.createElement("input");
+                            radio.type = "radio";
+                            radio.name = "vnccs-library-entry";
+                            radio.value = entry.id;
+                            radio.dataset.name = entry.name || "Costume";
+                            if (index === 0) radio.checked = true;
+                            const thumb = document.createElement("img");
+                            if (entry.has_preview) {
+                                thumb.src = mediaURL(`/vnccs/costume_library/preview?id=${entry.id}`);
+                            }
+                            thumb.style.cssText = "width:36px;height:54px;object-fit:cover";
+                            const text = document.createElement("span");
+                            text.innerText = entry.name + (entry.description ? ` \u2014 ${entry.description}` : "");
+                            row.append(radio, thumb, text);
+                            wrap.appendChild(row);
+                        });
+                        const charTitle = document.createElement("div");
+                        charTitle.className = "vnccs-clothes-label";
+                        charTitle.style.marginTop = "10px";
+                        charTitle.innerText = "ADD TO CHARACTERS";
+                        wrap.appendChild(charTitle);
+                        characters.forEach((name) => {
+                            const row = document.createElement("label");
+                            row.style.cssText = "display:flex;align-items:center;gap:8px;margin:4px 0";
+                            const box = document.createElement("input");
+                            box.type = "checkbox";
+                            box.name = "vnccs-library-character";
+                            box.value = name;
+                            if (name === state.character) box.checked = true;
+                            const text = document.createElement("span");
+                            text.innerText = name;
+                            row.append(box, text);
+                            wrap.appendChild(row);
+                        });
+                        return wrap;
+                    }, [{ text: "Close" }, {
+                        text: "ADD", class: "vnccs-clothes-btn-primary", action: async (ol) => {
+                            if (node._vnccsStateRestoreError) return true;
+                            const picked = ol.querySelector("input[name='vnccs-library-entry']:checked");
+                            const names = Array.from(ol.querySelectorAll("input[name='vnccs-library-character']:checked"))
+                                .map(box => box.value);
+                            if (!picked || !names.length) {
+                                showInfo("Costume Library", "Pick a shared costume and at least one character.");
+                                return true;
+                            }
+                            const costumeName = picked.dataset.name || "Costume";
+                            await checkedJSON("/vnccs/costume_library/apply", {
+                                method: "POST",
+                                body: JSON.stringify({
+                                    id: picked.value,
+                                    characters: names.map(character => ({ character, costume: costumeName }))
+                                })
+                            });
+                            if (names.includes(state.character)) {
+                                if (!await loadCostumes()) return false;
+                                state.costume = costumeName;
+                                els.costSel.value = costumeName;
+                                await loadCostumeInfo(false, costumeName);
+                                syncCostumeEditControls();
+                                updatePreviewImage();
+                                saveState();
+                            }
+                            return false;
+                        }
+                    }]);
+                };
+
+                const btnShareCostume = document.createElement("button");
+                btnShareCostume.className = "vnccs-clothes-btn";
+                btnShareCostume.style.fontSize = "10px";
+                btnShareCostume.onclick = () => {
+                    if (node._vnccsStateRestoreError) return;
+                    if (!state.character || !hasSelectedEditableCostume()) {
+                        showInfo("Warning", "Select a costume first.");
+                        return;
+                    }
+                    if (els.btnGen?.disabled) {
+                        showInfo("Warning", "Wait for generation to finish first.");
+                        return;
+                    }
+                    if (isLinkedCostume()) detachCostume();
+                    else shareCostume();
+                };
+                actionRow.appendChild(btnShareCostume);
+                els.btnShare = btnShareCostume;
+
+                const btnLibrary = document.createElement("button");
+                btnLibrary.className = "vnccs-clothes-btn";
+                btnLibrary.innerText = "LIBRARY";
+                btnLibrary.style.fontSize = "10px";
+                btnLibrary.title = "Shared costume designs";
+                btnLibrary.onclick = () => {
+                    if (!node._vnccsStateRestoreError) openCostumeLibrary();
+                };
+                actionRow.appendChild(btnLibrary);
+
+                const libraryNotice = document.createElement("div");
+                libraryNotice.className = "vnccs-clothes-help";
+                libraryNotice.style.display = "none";
+                libraryNotice.innerText = "Linked to the costume library \u2014 edits here apply to every "
+                    + "character using this design. Use DETACH to keep a private copy.";
+                els.libraryNotice = libraryNotice;
+
                 colLeft.appendChild(actionRow);
+                colLeft.appendChild(libraryNotice);
 
                 // Generate Button
                 const btnGen = document.createElement("button");
