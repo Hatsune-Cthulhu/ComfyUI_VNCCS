@@ -680,6 +680,23 @@ ${SAKURA_THEME_CSS}
     stroke-linecap: round;
     stroke-linejoin: round;
 }
+.cd-sprite-pin {
+    margin-top: 6px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.06);
+    color: inherit;
+    font-size: 10px;
+    line-height: 1.2;
+    cursor: pointer;
+}
+.cd-sprite-pin:hover:not(:disabled) { background: rgba(255, 255, 255, 0.12); }
+.cd-sprite-pin.is-pinned {
+    border-color: rgba(255, 143, 163, 0.75);
+    background: rgba(255, 143, 163, 0.16);
+}
+.cd-sprite-pin:disabled { opacity: 0.55; cursor: default; }
 .cd-sprite-nav-count {
     min-width: 46px;
     text-align: center;
@@ -2258,6 +2275,53 @@ app.registerExtension({
                 spriteNextBtn.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
                 spriteNav.append(spritePrevBtn, spriteCount, spriteNextBtn);
                 colLeft.appendChild(spriteNav);
+
+                // Which pose this costume is generated against. Selecting a sprite only
+                // changes what is on screen; pinning is a deliberate choice stored on the
+                // costume, so browsing poses cannot silently re-base the outfit.
+                const spritePinBtn = document.createElement("button");
+                spritePinBtn.type = "button";
+                spritePinBtn.className = "cd-sprite-pin";
+                spritePinBtn.textContent = "Use this pose as base";
+                colLeft.appendChild(spritePinBtn);
+
+                const pinnedPoseId = () => {
+                    const pose = state.costume_info?.reference_pose;
+                    return Number.isInteger(pose) && pose > 0 ? pose : null;
+                };
+
+                const syncPinButton = () => {
+                    const pinned = pinnedPoseId();
+                    const shown = state.selected_preview_sprite?.pose_id ?? null;
+                    const pinsShown = pinned != null && shown != null && pinned === shown;
+                    spritePinBtn.classList.toggle("is-pinned", pinned != null);
+                    spritePinBtn.textContent = pinned == null
+                        ? "Use this pose as base"
+                        : pinsShown ? `Base: pose ${pinned} (this one)` : `Base: pose ${pinned}`;
+                    spritePinBtn.title = pinned == null
+                        ? "Generate this outfit from the pose shown"
+                        : pinsShown ? "This pose is the costume base; click to unpin" : "Click to make the pose shown the base";
+                    spritePinBtn.disabled = !hasSelectedEditableCostume() || (shown == null && pinned == null);
+                };
+
+                const togglePinnedPose = async () => {
+                    if (!hasSelectedEditableCostume()) return;
+                    const shown = state.selected_preview_sprite;
+                    if (!shown || shown.character !== state.character) return;
+                    const pose = shown.pose_id;
+                    if (!Number.isInteger(pose) || pose < 1) return;
+                    const pinned = pinnedPoseId();
+                    state.costume_info.reference_pose = pinned === pose ? null : pose;
+                    node._vnccsCostumeDraft = { character: state.character, costume: state.costume };
+                    syncPinButton();
+                    saveState();
+                    try {
+                        await saveCostumeToBackend();
+                    } catch (error) {
+                        showInfo("Could not save the base pose", String(error));
+                    }
+                };
+                spritePinBtn.addEventListener("click", togglePinnedPose);
                 let previewGenerationRevision = 0;
                 let workflowPreviewGeneration = null;
                 const stopClothesPreviewGeneration = (revision, restorePlaceholder = false) => {
@@ -2438,10 +2502,12 @@ app.registerExtension({
                         } else {
                             state.selected_preview_sprite = null;
                         }
+                        syncPinButton();
                         saveState();
                     },
                 });
 
+                syncPinButton();
                 topRow.appendChild(colLeft);
 
                 // --- COL 2: MIDDLE PANEL (Tabs) ---
@@ -2810,6 +2876,10 @@ app.registerExtension({
                         state.selected_preview_sprite = null;
                         saveState();
                     }
+                    // With nothing selected this session, open on the costume's pinned
+                    // base pose rather than letting the navigator default to pose 1.
+                    const pinnedValue = state.costume_info?.reference_pose;
+                    const pinnedPose = Number.isInteger(pinnedValue) && pinnedValue > 0 ? pinnedValue : null;
 
                     // Load the image directly; an unread fetch response can occupy an HTTP connection.
                     if (forceCache) {
@@ -2818,7 +2888,7 @@ app.registerExtension({
                         await spritePreviewNavigator?.load(character, {
                             costume: previewCostume,
                             index: selectedPreviewIndex,
-                            poseId: selectedPreviewIndex == null ? null : selectedPreview.pose_id,
+                            poseId: selectedPreviewIndex == null ? pinnedPose : selectedPreview.pose_id,
                             fallbackUrl: mediaURL(url),
                         });
                     }
