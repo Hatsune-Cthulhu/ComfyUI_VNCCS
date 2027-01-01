@@ -386,6 +386,11 @@ def validate_costume_info(info):
     for field in COSTUME_TEXT_FIELDS:
         if field in info and not isinstance(info[field], str):
             raise ValueError(f"Costume field '{field}' must be a string")
+    # Optional: the pose this costume is generated against, as a pose number, or
+    # null to fall back to whatever sprite the designer has selected.
+    pose = info.get("reference_pose")
+    if pose is not None and (isinstance(pose, bool) or not isinstance(pose, int) or pose < 1):
+        raise ValueError("Costume field 'reference_pose' must be a pose number or null")
     return dict(info)
 
 

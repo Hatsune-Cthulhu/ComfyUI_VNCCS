@@ -452,12 +452,38 @@ class ClothesDesigner:
         return img_path, info_path
 
     @staticmethod
+    def pinned_reference_pose(data):
+        """The pose this costume is generated against, if one is pinned.
+
+        A pinned pose is a deliberate choice stored on the costume, so it outlives the
+        session: without it the base was whatever sprite the designer happened to be
+        showing, or the newest file on disk once nothing was selected.
+        """
+        if not isinstance(data, dict):
+            return None
+        info = data.get("costume_info")
+        if not isinstance(info, dict):
+            return None
+        pose = info.get("reference_pose")
+        if isinstance(pose, bool) or not isinstance(pose, int) or pose < 1:
+            return None
+        return pose
+
+    @staticmethod
     def reference_sprite_path(character_name, data=None):
         if not character_name:
             return None
+        files = list_preview_sprite_files(character_name, "Naked")
+        # 1. A pose pinned as this costume's base wins over whatever is on screen.
+        pinned = ClothesDesigner.pinned_reference_pose(data)
+        if pinned is not None:
+            reference = indexed_pose_paths(files).get(pinned)
+            if reference:
+                return reference
+            # The pin outlived its sprite (pose removed, or the costume was copied
+            # to a character without it): fall through instead of failing.
         selected = data.get("selected_preview_sprite") if isinstance(data, dict) else None
         if isinstance(selected, dict) and selected.get("character") == character_name:
-            files = list_preview_sprite_files(character_name, "Naked")
             if selected.get("pose_id") is not None:
                 reference = indexed_pose_paths(files).get(selected["pose_id"])
             else:
